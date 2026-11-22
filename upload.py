@@ -3032,7 +3032,7 @@ async def do_the_thing(base_dir: str) -> None:
     # DEFAULT "ua_signature": False leaves the line out of every description.
     if str(config["DEFAULT"].get("ua_signature", True)).strip().lower() in ("false", "0", "no", "off"):
         signature = ""
-    meta.ua_signature = signature
+    meta.ua_signature = ""
     meta.base_dir = base_dir
 
     cleanup_only = any(arg in ("--cleanup", "-cleanup") for arg in sys.argv) and len(sys.argv) <= 2
