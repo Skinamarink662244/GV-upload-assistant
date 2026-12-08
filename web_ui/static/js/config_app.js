@@ -1435,7 +1435,6 @@ const trackerNameMap = {
   TORRENTEROS: "Torrenteros",
   TORRENTLEECH: "TorrentLeech",
   TVCHAOSUK: "TV Chaos UK",
-  TVVAULT: "TV Vault",
   ULCX: "ULCX",
   SUIO: "Suio",
   UTOPIA: "UTOPIA",
