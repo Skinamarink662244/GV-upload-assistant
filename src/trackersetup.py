@@ -160,6 +160,7 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "ROCKETHD": "unit3d_api",
     "SAMARITANO": "unit3d_api",
     "SEEDPOOL": "unit3d_api",
+    "SHADOW": "unit3d_api",
     "SHAREISLAND": "unit3d_api",
     "SIMURG": "other_api",
     "SKIPTHECOMMERCIALS": "unit3d_api",
@@ -174,7 +175,6 @@ STATIC_AUTH_TYPES: dict[str, str | None] = {
     "TOTHEGLORY": "cookies",
     "TVCHAOSUK": "other_api",
     "TVVAULT": "cookies",
-    "TORRENTHAVEN": "unit3d_api",
     "ULCX": "unit3d_api",
     "UTOPIA": "unit3d_api",
     "VIETMEDIAF": "unit3d_api",
@@ -979,7 +979,7 @@ class TrackerSetup:
                 if not url:
                     return False
                 requests = await self.bhd_request_check(meta, tracker_name, url)
-            elif tracker_name.upper() in ("AMIGOSSHARE", "BJSHARE", "FUNFILE", "HDSPACE", "AVISTAZ", "CINEMAZ", "PRIVATEHD", "MTEAM", "ORPHEUS"):
+            elif tracker_name.upper() in ("AMIGOSSHARE", "BJSHARE", "FUNFILE", "HDSPACE", "AVISTAZ", "CINEMAZ", "PRIVATEHD", "MTEAM", "ORPHEUS", "VULTU"):
                 # These trackers have custom request handling
                 requests = cast(list[JsonDict], await tracker_instance.get_requests(meta))
                 for request in requests or []:
@@ -1350,6 +1350,7 @@ tracker_class_map: Any = LazyTrackerDict(
         "ROCKETHD": ("src.trackers.UNIT3D.rockethd", "RocketHD"),
         "SAMARITANO": ("src.trackers.UNIT3D.samaritano", "Samaritano"),
         "SEEDPOOL": ("src.trackers.UNIT3D.seedpool", "Seedpool"),
+        "SHADOW": ("src.trackers.UNIT3D.shadow", "Shadow"),
         "SHAREISLAND": ("src.trackers.UNIT3D.shareisland", "ShareIsland"),
         "SIMURG": ("src.trackers.GAZELLE.simurg", "Simurg"),
         "SKIPTHECOMMERCIALS": ("src.trackers.UNIT3D.skipthecommercials", "SkipTheCommercials"),
@@ -1359,12 +1360,10 @@ tracker_class_map: Any = LazyTrackerDict(
         "THELEACHZONE": ("src.trackers.UNIT3D.tlzdigital", "TheLeachZone"),
         "THEOLDSCHOOL": ("src.trackers.UNIT3D.theoldschool", "TheOldSchool"),
         "TORRENTEROS": ("src.trackers.UNIT3D.torrenteros", "Torrenteros"),
-        "TORRENTHAVEN": ("src.trackers.UNIT3D.torrenthaven", "TorrentHaven"),
         "TORRENTHR": ("src.trackers.UNIT3D.torrenthr", "TorrentHR"),
         "TORRENTLEECH": ("src.trackers.torrentleech", "TorrentLeech"),
         "TOTHEGLORY": ("src.trackers.totheglory", "ToTheGlory"),
         "TVCHAOSUK": ("src.trackers.tvchaosuk", "TVChaosUK"),
-        "TORRENTHAVEN": ("src.trackers.UNIT3D.torrenthaven", "TorrentHaven"),
         "TVVAULT": ("src.trackers.GAZELLE.tvvault", "TVVault"),
         "ULCX": ("src.trackers.UNIT3D.ulcx", "ULCX"),
         "UTOPIA": ("src.trackers.UNIT3D.utopia", "Utopia"),

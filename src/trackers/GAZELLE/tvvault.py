@@ -478,7 +478,7 @@ class TVVault:
         tracker_config = self.config.get("TRACKERS", {}).get(self.tracker, {})
         try:
             count = int(tracker_config.get("image_count", DEFAULT_SCREENSHOT_COUNT))
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             count = DEFAULT_SCREENSHOT_COUNT
         return max(count, 1)
 

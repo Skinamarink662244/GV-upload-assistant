@@ -16,7 +16,6 @@ _TRACKER_ID_ALIASES = {
     "BTN": "BROADCASTHENET",
     "DVL": "DREADVAULT",
     "NIG": "NIGHTBLOOM",
-    "THN": "TORRENTHAVEN",
     "TVV": "TVVAULT",
     "BROADCASTHENET": "BROADCASTHENET",
     "HDB": "HDBITS",
@@ -340,7 +339,7 @@ class Meta:
     manual: bool = False
     matched_episode_ids: int | None = None
     matched_tracker: str = ""
-    max_piece_size: int = 0
+    max_piece_size: int | None = None
     mediainfo: dict[str, Any] = field(default_factory=dict[str, Any])
     mediainfo_file: str | None = None
     menu_images: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])

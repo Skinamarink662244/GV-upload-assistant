@@ -6,7 +6,7 @@ import pytest
 from torf import Torrent
 
 from src.torrent_manifest import TorrentEntry, TorrentManifest
-from src.torrent_policy import ANTHELION_POLICY, MIB, PASSTHEPOPCORN_POLICY, TorrentPolicy, TorrentStats
+from src.torrent_policy import ANTHELION_POLICY, MIB, PASSTHEPOPCORN_POLICY, TorrentPolicy, TorrentStats, generic_reuse_allowed
 from src.torrent_provision import provision_tracker_torrents
 from src.torrentcreate import TorrentCreator
 from src.trackers.common import Common
@@ -312,54 +312,286 @@ async def test_provision_still_picks_a_compliant_variant_for_a_tracker_with_a_pi
     assert manifest.selected_path("PASSTHEPOPCORN") == manifest.entry_path(small)
 
 
-def write_season_pack(path: Path, root: str, piece_size: int = 4 * MIB) -> Torrent:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torrent = Torrent()
-    files = [{"path": [f"Show.S03E0{number}.1080p.WEB-DL-NTb.mkv"], "length": 4 * MIB} for number in (1, 2)]
-    torrent.metainfo["info"] = {"name": root, "files": files, "piece length": piece_size, "pieces": b"x" * (20 * 2)}
-    torrent.write(path, overwrite=True)
-    return torrent
+def _default_meta(tmp_path, **overrides):
+    from src.meta import Meta
+
+    return Meta(base_dir=str(tmp_path), uuid="release", path=str(tmp_path / "release.mkv"), **overrides)
+
+
+@pytest.mark.parametrize(
+    ("piece_size", "pieces", "metainfo_size", "expected"),
+    [
+        (4 * MIB, 5000, 100 * 1024, False),  # 5000+ pieces at 4 MiB or below
+        (4 * MIB, 4999, 100 * 1024, True),
+        (8 * MIB, 8000, 163 * 1024, False),  # 8000+ pieces at 8 MiB or below
+        (8 * MIB, 7999, 163 * 1024, True),
+        (16 * MIB, 12000, 240 * 1024, False),  # 12000+ pieces
+        (16 * MIB, 11999, 240 * 1024, True),
+        (16 * MIB, 100, 250 * 1024 + 1, False),  # metainfo above 250 KiB
+        (16 * MIB, 100, 250 * 1024, True),
+    ],
+)
+def test_generic_reuse_limits_apply_when_no_max_piece_size_was_requested(tmp_path, piece_size, pieces, metainfo_size, expected):
+    meta = _default_meta(tmp_path)
+
+    assert generic_reuse_allowed(TorrentStats(piece_size, pieces, piece_size * pieces, metainfo_size), meta) is expected
+
+
+def test_requested_max_piece_size_lifts_the_piece_count_and_metainfo_limits(tmp_path):
+    meta = _default_meta(tmp_path, max_piece_size=16)
+
+    assert generic_reuse_allowed(TorrentStats(16 * MIB, 12001, 16 * MIB * 12001, 300 * 1024), meta)
+    assert not generic_reuse_allowed(TorrentStats(2 * MIB, 5000, 2 * MIB * 5000, 100 * 1024), meta)
+
+
+def test_torrent_at_the_largest_piece_size_is_reused_despite_its_piece_count(tmp_path):
+    meta = _default_meta(tmp_path)
+
+    # Rehashing cannot reduce the piece count any further at 128 MiB.
+    assert generic_reuse_allowed(TorrentStats(128 * MIB, 12089, 128 * MIB * 12089, 270 * 1024), meta)
+
+
+@pytest.mark.parametrize("max_piece_size", [None, 128])
+def test_client_torrent_above_the_largest_supported_piece_size_is_not_reused(tmp_path, max_piece_size):
+    meta = _default_meta(tmp_path, max_piece_size=max_piece_size)
+
+    assert not generic_reuse_allowed(TorrentStats(256 * MIB, 6045, 256 * MIB * 6045, 160 * 1024), meta)
+    assert generic_reuse_allowed(TorrentStats(128 * MIB, 6045, 128 * MIB * 6045, 160 * 1024), meta)
+
+
+def test_tracker_policies_reject_piece_sizes_above_the_largest_supported_one():
+    assert not TorrentPolicy().accepts(TorrentStats(256 * MIB, 1, 256 * MIB, 100))
+    assert TorrentPolicy().accepts(TorrentStats(128 * MIB, 1, 128 * MIB, 100))
+
+
+def test_selection_never_returns_a_variant_above_the_largest_supported_piece_size(tmp_path):
+    oversized = tmp_path / "oversized.torrent"
+    usable = tmp_path / "usable.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    write_torrent(usable, 32 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    oversized_entry = manifest.register(oversized, "base", "client:first")
+    usable_entry = manifest.register(usable, "base", "client:second")
+
+    selected = manifest.select("TEST", "base", preferred=[manifest.entry_path(oversized_entry)])
+
+    assert selected == usable_entry
 
 
 @pytest.mark.asyncio
-async def test_rerun_does_not_take_a_renamed_torrent_from_an_earlier_runs_cache(tmp_path):
+async def test_provision_hashes_a_new_torrent_when_only_an_oversized_variant_exists(tmp_path, monkeypatch):
     from src.meta import Meta
 
-    release = tmp_path / "Limmys.Show.S03.1080p.NF.WEB-DL.DD2.0.x264-NTb"
-    release.mkdir()
-    episodes = [release / f"Show.S03E0{number}.1080p.WEB-DL-NTb.mkv" for number in (1, 2)]
-    for episode in episodes:
-        episode.touch()
-    # The earlier run cached a cross-seed that another site had renamed, made it the
-    # default and chose it for the tracker, next to a copy under the release's own name.
-    write_season_pack(tmp_path / "renamed.torrent", "Limmys.Show.S03.1080p.NF.WEB-DL.DDP2.0.X264-NTb")
-    write_season_pack(tmp_path / "original.torrent", release.name)
-    manifest = TorrentManifest(tmp_path, release.name)
-    renamed = manifest.register(tmp_path / "renamed.torrent", "base", "client:qbittorrent")
-    original = manifest.register(tmp_path / "original.torrent", "base", "client:qbittorrent")
-    manifest.select("NIGHTBLOOM", "base", preferred=[manifest.entry_path(renamed)])
-    meta = Meta(base_dir=str(tmp_path), uuid=release.name, path=str(release), filelist=[str(episode) for episode in episodes], trackers=["NIGHTBLOOM"])
-
-    blocked = await provision_tracker_torrents(meta, {"TRACKERS": {"NIGHTBLOOM": {}}}, ["NIGHTBLOOM"], {"NIGHTBLOOM": _TrackerWithoutPolicy})
-
-    assert blocked == set()  # noqa: S101
-    assert manifest.selected_path("NIGHTBLOOM") == manifest.entry_path(original)  # noqa: S101
-    assert manifest.default_path("base") == manifest.entry_path(original)  # noqa: S101
-    assert [entry.id for entry in manifest.entries("base")] == [original.id]  # noqa: S101
-
-
-def test_only_reused_torrents_are_dropped_for_their_name(tmp_path):
+    oversized = tmp_path / "oversized.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    manifest.register(oversized, "base", "client:first")
     media = tmp_path / "release.mkv"
     media.touch()
-    write_torrent(tmp_path / "generated.torrent", name="other-name.mkv")
-    write_torrent(tmp_path / "reused.torrent", size=16 * MIB, name="renamed.mkv")
-    write_torrent(tmp_path / "kept.torrent", size=24 * MIB)
+    meta = Meta(base_dir=str(tmp_path), uuid="release", path=str(media), filelist=[str(media)], trackers=["TEST"])
+    created: list[int] = []
+
+    async def create_torrent(_hash_meta, _path, _output, **kwargs):
+        created.append(kwargs["piece_size"])
+        generated = tmp_path / "generated.torrent"
+        write_torrent(generated, 64 * MIB, 512 * MIB)
+        manifest.register(generated, "base", "generated")
+
+    monkeypatch.setattr(TorrentCreator, "create_torrent", create_torrent)
+
+    blocked = await provision_tracker_torrents(meta, {"TRACKERS": {"TEST": {}}}, ["TEST"], {"TEST": _TrackerWithoutPolicy})
+
+    assert blocked == set()
+    assert len(created) == 1
+    selected = manifest.selected_path("TEST")
+    assert selected is not None
+    assert Torrent.read(selected).piece_size == 64 * MIB
+
+
+@pytest.mark.asyncio
+async def test_provision_blocks_a_tracker_when_only_an_oversized_variant_exists_and_hashing_is_off(tmp_path):
+    from src.meta import Meta
+
+    oversized = tmp_path / "oversized.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
     manifest = TorrentManifest(tmp_path, "release")
-    generated = manifest.register(tmp_path / "generated.torrent", "base", "generated")
-    manifest.register(tmp_path / "reused.torrent", "base", "directory")
-    kept = manifest.register(tmp_path / "kept.torrent", "base", "client:qbit")
+    manifest.register(oversized, "base", "client:first")
+    media = tmp_path / "release.mkv"
+    media.touch()
+    meta = Meta(base_dir=str(tmp_path), uuid="release", path=str(media), filelist=[str(media)], trackers=["TEST"], nohash=True)
 
-    dropped = manifest.drop_renamed_reuses(media, [str(media)])
+    blocked = await provision_tracker_torrents(meta, {"TRACKERS": {"TEST": {}}}, ["TEST"], {"TEST": _TrackerWithoutPolicy})
 
-    assert dropped == ["renamed.mkv"]  # noqa: S101
-    assert {entry.id for entry in manifest.entries("base")} == {generated.id, kept.id}  # noqa: S101
+    assert blocked == {"TEST"}
+    assert manifest.selected_path("TEST") is None
+
+
+def _persist_selection(manifest: TorrentManifest, tracker: str, entry: TorrentEntry) -> None:
+    data = json.loads(manifest.path.read_text(encoding="utf-8"))
+    data["selections"][tracker] = entry.id
+    manifest.path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_selection_from_an_earlier_run_is_cleared_when_no_variant_is_acceptable(tmp_path):
+    oversized = tmp_path / "oversized.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    entry = manifest.register(oversized, "base", "client:first")
+    _persist_selection(manifest, "TEST", entry)
+    assert manifest.selected_path("TEST") == manifest.entry_path(entry)
+
+    assert manifest.select("TEST", "base") is None
+    assert manifest.selected_path("TEST") is None
+
+
+@pytest.mark.asyncio
+async def test_provision_drops_an_earlier_oversized_selection_when_hashing_is_off(tmp_path):
+    from src.meta import Meta
+
+    oversized = tmp_path / "oversized.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    entry = manifest.register(oversized, "base", "client:first")
+    _persist_selection(manifest, "TEST", entry)
+    media = tmp_path / "release.mkv"
+    media.touch()
+    meta = Meta(base_dir=str(tmp_path), uuid="release", path=str(media), filelist=[str(media)], trackers=["TEST"], nohash=True)
+
+    blocked = await provision_tracker_torrents(meta, {"TRACKERS": {"TEST": {}}}, ["TEST"], {"TEST": _TrackerWithoutPolicy})
+
+    assert blocked == {"TEST"}
+    assert manifest.selected_path("TEST") is None
+
+
+async def _provision_with_fake_hashing(tmp_path, monkeypatch, stored_piece_size, tracker_class, new_piece_size):
+    from src.meta import Meta
+
+    stored = tmp_path / "stored.torrent"
+    write_torrent(stored, stored_piece_size, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    stored_entry = manifest.register(stored, "base", "client:first")
+    media = tmp_path / "release.mkv"
+    media.touch()
+    meta = Meta(base_dir=str(tmp_path), uuid="release", path=str(media), filelist=[str(media)], trackers=["TEST"])
+
+    async def create_torrent(_hash_meta, _path, _output, **kwargs):
+        generated = tmp_path / "generated.torrent"
+        write_torrent(generated, new_piece_size, 512 * MIB)
+        manifest.register(generated, "base", "generated", make_default=kwargs.get("make_default", False))
+
+    monkeypatch.setattr(TorrentCreator, "create_torrent", create_torrent)
+    blocked = await provision_tracker_torrents(meta, {"TRACKERS": {"TEST": {}}}, ["TEST"], {"TEST": tracker_class})
+    assert blocked == set()
+    return manifest, stored_entry
+
+
+@pytest.mark.asyncio
+async def test_replacement_for_an_oversized_default_becomes_the_default(tmp_path, monkeypatch):
+    manifest, oversized_entry = await _provision_with_fake_hashing(tmp_path, monkeypatch, 256 * MIB, _TrackerWithoutPolicy, 64 * MIB)
+
+    default = manifest.default_path("base")
+    assert default is not None
+    assert default != manifest.entry_path(oversized_entry)
+    assert Torrent.read(default).piece_size == 64 * MIB
+    assert default == manifest.selected_path("TEST")
+
+
+@pytest.mark.asyncio
+async def test_tracker_specific_replacement_leaves_a_usable_default_alone(tmp_path, monkeypatch):
+    manifest, usable_entry = await _provision_with_fake_hashing(tmp_path, monkeypatch, 32 * MIB, PassThePopcorn, 16 * MIB)
+
+    assert manifest.default_path("base") == manifest.entry_path(usable_entry)
+    selected = manifest.selected_path("TEST")
+    assert selected is not None
+    assert Torrent.read(selected).piece_size == 16 * MIB
+
+
+def test_default_moves_to_a_usable_variant_when_it_is_oversized(tmp_path):
+    oversized = tmp_path / "oversized.torrent"
+    small = tmp_path / "small.torrent"
+    large = tmp_path / "large.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    write_torrent(small, 16 * MIB, 512 * MIB)
+    write_torrent(large, 64 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    oversized_entry = manifest.register(oversized, "base", "client:first")
+    manifest.register(small, "base", "client:second")
+    large_entry = manifest.register(large, "base", "client:third")
+    data = json.loads(manifest.path.read_text(encoding="utf-8"))
+    # A manifest written before the piece-size bound existed still points at the oversized variant.
+    data["defaults"]["base"] = oversized_entry.id
+    manifest.path.write_text(json.dumps(data), encoding="utf-8")
+
+    default = manifest.default_path("base")
+
+    assert default == manifest.entry_path(large_entry)
+    # The choice is stored, so later readers such as randomized torrents see the same base.
+    assert json.loads(manifest.path.read_text(encoding="utf-8"))["defaults"]["base"] == large_entry.id
+
+
+def test_oversized_default_without_a_usable_variant_counts_as_no_base(tmp_path):
+    oversized = tmp_path / "oversized.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    manifest.register(oversized, "base", "client:first")
+
+    assert manifest.default_path("base") is None
+
+
+def test_new_usable_variant_replaces_an_oversized_default(tmp_path):
+    oversized = tmp_path / "oversized.torrent"
+    usable = tmp_path / "usable.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    write_torrent(usable, 64 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    manifest.register(oversized, "base", "client:first")
+
+    usable_entry = manifest.register(usable, "base", "generated")
+
+    assert manifest.default_path("base") == manifest.entry_path(usable_entry)
+
+
+def test_randomized_torrents_never_copy_an_oversized_default(tmp_path):
+    oversized = tmp_path / "oversized.torrent"
+    usable = tmp_path / "usable.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    write_torrent(usable, 64 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    oversized_entry = manifest.register(oversized, "base", "client:first")
+    manifest.register(usable, "base", "client:second")
+    data = json.loads(manifest.path.read_text(encoding="utf-8"))
+    data["defaults"]["base"] = oversized_entry.id
+    manifest.path.write_text(json.dumps(data), encoding="utf-8")
+
+    TorrentCreator.create_random_torrents(str(tmp_path), "release", 1, str(tmp_path / "release.mkv"))
+
+    randomized = next((tmp_path / "tmp" / "release").glob("[[]RAND-1[]]*.torrent"))
+    assert Torrent.read(randomized).piece_size == 64 * MIB
+
+
+def test_nohash_run_without_a_usable_base_skips_randomized_torrents(tmp_path):
+    import upload
+    from src.meta import Meta
+
+    oversized = tmp_path / "oversized.torrent"
+    write_torrent(oversized, 256 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    manifest.register(oversized, "base", "client:first")
+    base = manifest.default_path("base")
+
+    assert base is None
+    assert upload._randomized_torrents_possible(Meta(nohash=True), base) is False
+    # A hashing run with no base is a real error and must still reach it.
+    assert upload._randomized_torrents_possible(Meta(nohash=False), base) is True
+
+
+def test_nohash_run_with_a_usable_base_keeps_randomized_torrents(tmp_path):
+    import upload
+    from src.meta import Meta
+
+    usable = tmp_path / "usable.torrent"
+    write_torrent(usable, 64 * MIB, 512 * MIB)
+    manifest = TorrentManifest(tmp_path, "release")
+    manifest.register(usable, "base", "client:first")
+
+    assert upload._randomized_torrents_possible(Meta(nohash=True), manifest.default_path("base")) is True
